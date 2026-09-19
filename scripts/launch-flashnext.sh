@@ -1,11 +1,27 @@
 #!/usr/bin/env bash
-# launch-flashnext.sh -- serve Qwen3.8-Flash-Next (EXL3 3.05bpw) on 2x RTX 5090 via TabbyAPI + ExLlamaV3.
+# R517 (2026-09-19): R514 (decode r4 group I) + E3 grouped MoE prefill round 2 (R513: cold prefill +16 / +21 / +19 % at 30k / 60k / 120k, decode
+# flat, GSM8K 0.985 = OFF, needles 5/5) on the stacked image tabbyapi:stack-r4-e3r2 (patches/exllamav3/stack/r4-e3r2: decode r4
+# + E3 r2, bindings.cpp merged with fuzz 0), EXL3_MOE_PREFILL_E3=1. Greedy c1 fingerprint unchanged (ae890c45d1000582); the 30k
+# fingerprint becomes 4a255910dee2d9c5 (E3's prefill accumulation order). ROLLBACK: launch-flashnext-r514.sh.
+# launch-flashnext.sh -- serve Qwen3.8-Flash-Next (EXL3 2.50bpw, r0b0tlab) on 2x RTX 5090 via TabbyAPI + ExLlamaV3.
+#
+# R514 (2026-09-19): R511 + codex decode round 4 group I on image tabbyapi:decode-kernels-r4 (= decode-kernels-r2 + r4 overlay,
+# every r4 flag default-off = r2 bytes): EXL3_DRAFT_PINNED_STAGING=1 EXL3_BATCH_VERIFY=1 EXL3_MTP_HEAD_N=65536. R499: greedy
+# fingerprints canonical on every arm; code c1 +3.3 %, prose c1 +2.0 %, c4 +1.9-2.8 %; +120 MiB on cuda:1. Batched verify keeps
+# the sampled distribution but changes the RNG stream (one Philox seed for the q rows); penalty/ban samplers fall back to the
+# served serial path. ROLLBACK: launch-flashnext-r511.sh (or IMG=tabbyapi:decode-kernels-r2 and the R511 EXTRA_ENV).
+#
+# R511 (2026-09-18, user: "Alright lets do 2.5 bpw"): the daily checkpoint is r0b0tlab/Qwen3.8-Flash-Next-EXL3-2.50bpw at a
+# 786,432-token pool (2.18x the 3.05bpw daily's 360,448; R495b found 786,432 the largest that boots). Evidence: R495b (decode
+# +3-8 % except prose c4 flat, needles 5/5 at 131k / 240k, 4 x 141.6k in flight, tool-eval 85.5 +- 1.3 = control band) and R509
+# (GSM8K without lm-eval's stop strings 0.978 vs 3.05's 0.980; the earlier 0.815 was the "Question:" stop string cutting the
+# reasoning, R503). Everything else is launcher-r491/r498 unchanged. ROLLBACK: launch-flashnext-r491.sh (3.05bpw, 360,448).
 #
 # This is the "daily" for the Flash-Next track. Every setting below is either a measured choice or the
-# engine's default; the reasons are in docs/CONFIG.md and the raw numbers in docs/MEASUREMENTS.md.
+# engine's default; the reasons are in docs/CONFIG.md and the measurements in bench/RESULTS.md.
 #
 #   VARIANTS
-#     ./launch-flashnext.sh                 # serve on 0.0.0.0:8022 (reachable on the LAN at <box-ip>:8022)
+#     ./launch-flashnext.sh                 # serve on 0.0.0.0:8022 (the Mac reaches it at <host>:8022)
 #     DRAFT=1 ./launch-flashnext.sh         # draft depth 1 at EVERY concurrency, by deriving the policy (see below)
 #     PORT=8023 ./launch-flashnext.sh
 #     STOP=1 ./launch-flashnext.sh          # stop the server
@@ -52,7 +68,7 @@ PORT=${PORT:-8022}
 # earlier version of this sentence said exllamav3 "autosplits" -- it does not; the autosplit branch is taken only
 # when `gpu_split` is empty, and the boot log says "(manual GPU split)".) 262,144 boots; treat it as the cap.
 MAXLEN=${MAXLEN:-262144}
-CACHE=${CACHE:-360448}
+CACHE=${CACHE:-786432}   # R511: 2.50bpw daily (3.05bpw: 360448)
 # log() and LOG are defined HERE, above every block that can warn through them. They used to sit below the
 # EXTRA_ENV loop, so `EXTRA_ENV='FOO' ./launch-flashnext.sh` printed "log: command not found" on stderr and the
 # warning never reached the launcher log.
@@ -89,16 +105,23 @@ DRAFT=${DRAFT:-3}
 # R460 (2026-09-17 12:45 CEST): codex MoE coop V2 decode kernel (flan/patches/exllamav3/moecoop, overlay image …-moecoopv2 = the
 # R442 image + exl3_moe_coop_v2_kernel.cuh, extension rebuilt in-image; opt-in EXL3_MOE_COOP_V2=1 in EXTRA_ENV below). R460: c1 + 30k
 # greedy fingerprints byte-identical (1474eee2f5945248 / 4a255910dee2d9c5), GPU test bit-exact at R=1..16 for every routing pattern,
-# ladder OFF 207-216 / 403-434 / 526-557 vs ON 207-214 / 425-450 / 550-604 (c4 +4 %, c8 +8 %), GSM8K c8 n=200 0.935 (= served config).
+# ladder OFF 207-216 / 403-434 / 526-557 vs ON 207-214 / 425-450 / 550-604 (c4 +4 %, c8 +8 %), GSM8K c8 n=200 0.935 (= daily).
 # ROLLBACK: IMG=tabbyapi:qsa-cid-pr337-bszn16-coopwide-hcmix2-hostgap-ppipe-nosync-mtpfix2
 # EXTRA_ENV='EXL3_HOST_GAP_REWIND=1 EXL3_HC_MIX_V2=1 EXL3_HC_MIX_V2_MIN_R=1 EXL3_LS_PREFILL_PIPELINE=1' (= flan/launch-flashnext-r442-ppipe.sh).
-# PROMOTED 2026-09-18 (R480/R481): 4 slots
+# CANDIDATE 2026-09-18 (R480/R481, user: "vision must stay on. then let's do 4 slots to optimize for c4"): 4 slots
 # (MAXBS 4) and a 360,448-token pool at 8,8 (+37.5 %; 393,216 does not boot). Four slots free ~1.7 GiB of fp32 GDN recurrent
-# state. R480 paired against the previous served config (8 slots, 262,144): c1 greedy and 30k greedy byte-identical (1474eee2f5945248 / 4a255910dee2d9c5),
+# state. R480 paired against the served daily: c1 greedy and 30k greedy byte-identical (1474eee2f5945248 / 4a255910dee2d9c5),
 # code c1/c4 214-217 / 429-444 vs 214-217 / 435-442, prose 167-172 / 422-436 vs 168-172 / 428-436, cold prefill 22.6k 3.12 s
 # vs 3.06 s and 90.1k 8.19 vs 8.13 s, needle 5/5 at 131k and 240k, GSM8K n=200 c4 0.925 = 0.925. c5..c8 now queue.
-# ROLLBACK: MAXBS=8 CACHE=262144 (the 2026-09-17 R460 configuration).
-IMG=${IMG:-tabbyapi:qsa-cid-pr337-bszn16-coopwide-hcmix2-hostgap-ppipe-nosync-mtpfix2-moecoopv2}
+# ROLLBACK: MAXBS=8 CACHE=262144 (= flan/launch-flashnext-r460-moecoop.sh).
+# R491 (2026-09-18): + shared expert on a side CUDA stream (codex decode-kernels r2, flan/patches/exllamav3/decode-kernels/r2,
+# image = moecoopv2 + blocksparse_mlp.cpp/.h + exl3_moe_coop.cu/.cuh overlay, extension JIT-rebuilt; opt-in
+# EXL3_SHARED_EXPERT_OVERLAP=1 in EXTRA_ENV below). R490 at the served config: c1 + 30k greedy fingerprints canonical on
+# OFF/ON/OFF2/ON2; parity torch.equal on the real checkpoint (both cards, rows 1..16); one MoE layer −9 % (16 rows) to −16 %
+# (4 rows); multi-prompt paired ON/OFF code c1 +6.3 %, code c4 +5.5 %, prose c1 +2.7 %, prose c4 +6.9 %.
+# ROLLBACK: IMG=tabbyapi:qsa-cid-pr337-bszn16-coopwide-hcmix2-hostgap-ppipe-nosync-mtpfix2-moecoopv2 and drop the flag
+# (= flan/launch-flashnext-r481-s4.sh).
+IMG=${IMG:-tabbyapi:stack-r4-e3r2}
 # IMG=${IMG:-tabbyapi:qsa-cid-pr337}     # SERVED SINCE 2026-09-16 (user: enable all relevant improvements). TabbyAPI 53da7919 + exllamav3 v1.5.0 + the R338 requeue token-count fix, PLUS the two measured engine improvements below, PLUS upstream PR #337 (layer-split device context), which earned its place by passing a byte-identity gate: greedy output identical (sha256 fingerprint 750e1459e177c47e, 1989 bytes), flat at c1/c4/c8, and the only column that moved was the one its mechanism predicts (c4 on 152k-token prompts, 181.7 -> 207.5, single run). Variants WITHOUT #337: tabbyapi:qsa-cid. Fallback to the improvement-free baseline: IMG=tabbyapi:53da7919-rqcount. Variants: tabbyapi:53da7919-rqcount-cid (draft depth only), tabbyapi:qsa-devel (QSA only) + its APPLY_QSA=0 control.
 # CONCURRENCY-INDEXED DRAFT DEPTH (R340), ON BY DEFAULT since 2026-09-16. The patched engine reads a list of
 # [decoding-job ceiling, draft depth] pairs at load time; unset means the unpatched behaviour exactly, which is
@@ -112,6 +135,10 @@ IMG=${IMG:-tabbyapi:qsa-cid-pr337-bszn16-coopwide-hcmix2-hostgap-ppipe-nosync-mt
 # documented `DRAFT_POLICY=''` silently keep the policy on and quietly corrupt any future A/B that tried to
 # disable it. Without the colon, empty means empty and the config line is omitted.
 # R414 promotion: depth 3 up to 4 requests (16 rows = MAX_BSZN 16), depth 1 up to 8. Served before: [[2, 3], [8, 1]].
+# R497 (2026-09-18, user: draft confidence 0.6 "still worth trying"): DYN=true turns on exllamav3 dynamic draft (num_draft_tokens
+# and the policy act as the ceiling); the confidence target comes from EXL3_DRAFT_CONFIDENCE in EXTRA_ENV (image tabbyapi:draftconf).
+DYN=${DYN:-false}
+case "$DYN" in true|false) ;; *) echo "DYN must be true|false"; exit 3;; esac
 DRAFT_POLICY=${DRAFT_POLICY-[[4, 3], [8, 1]]}
 # DRAFT MUST NOT BE A SILENT NO-OP, and by default it was. The generator's `_get_draft_depth(batch_size)` returns
 # the first policy depth whose ceiling is >= the number of decode-ready jobs, and reads `draft_num_tokens` only
@@ -135,10 +162,25 @@ fi
 # can only matter once VRAM has evicted or when a long prefix would otherwise be recomputed; the deep-context
 # admission test is the one to read it against. Same units as the config: MiB.
 SYS_KV=${SYS_KV:-0}
-# R480 (2026-09-18): three knobs whose defaults are the R460 served values, so an unset environment boots the R460 configuration byte for byte.
+# R480 (2026-09-18, user: "4 slots to optimize for c4", "K8V4 let's def try this", "offload 1 MoE layer ... worth trying?"):
+# three knobs whose defaults are the R460 served values, so an unset environment boots the R460 daily byte for byte.
 #   CACHE_MODE   exllamav3 K,V bits ("8,8" served; "8,4" = K8V4). TabbyAPI accepts ^[2-8],[2-8]$ (backends/exllamav3/model.py:619).
 #   MOE_OFFLOAD  routed experts of the FIRST N MoE layers run on the CPU (exllamav3 moe_cpu_offload; frees VRAM on cuda:0).
 #   GPU_SPLIT    the manual split in GB, a YAML list body ("30, 30" served).
+# R483 (2026-09-18, user: "Keep experimenting and pushing the setup. Decode speed and kv pool size. Prefill speed seems
+# more than enough"): the loader's budget check runs every module on a dummy chunk of chunk_size tokens and keeps headroom
+# for the largest transient it measured (exllamav3 model/model_ls.py:230-270), so a smaller chunk trades prefill speed for
+# pool. CHUNK defaults to the served 2048. AUTOSPLIT_MARGIN_MB, when set, overrides the loader's physical margin
+# (EXL3_AUTOSPLIT_MARGIN_MB, 256 by default); unset = not passed.
+CHUNK=${CHUNK:-2048}
+AUTOSPLIT_MARGIN_MB=${AUTOSPLIT_MARGIN_MB:-}
+case "$CHUNK" in 256|512|768|1024|1536|2048|4096) ;; *) echo "ABORT: CHUNK must be one of 256 512 768 1024 1536 2048 4096 (got $CHUNK)"; exit 3;; esac
+# R484 (2026-09-18): NGRAM_RAM=1 holds the n-gram (PLE) table in host RAM (TabbyAPI `ngram_ram`, exllamav3 trellis_ram:
+# one index_select per step) instead of the default threaded pread of every unique row from the checkpoint file (trellis_disk,
+# exllamav3_ext/ngram.cu). R465 measured the pread gather at 0.72 ms/step mean at c4 depth 3 (p90 1.66) with a heavy tail.
+# Costs ~30.5 GiB of anonymous host memory (the file's page cache becomes reclaimable). Default 0 = served.
+NGRAM_RAM=${NGRAM_RAM:-0}
+case "$NGRAM_RAM" in 0) NGRAM_RAM_BOOL=false;; 1) NGRAM_RAM_BOOL=true;; *) echo "ABORT: NGRAM_RAM must be 0 or 1 (got $NGRAM_RAM)"; exit 3;; esac
 CACHE_MODE=${CACHE_MODE:-8,8}
 MOE_OFFLOAD=${MOE_OFFLOAD:-0}
 GPU_SPLIT=${GPU_SPLIT:-30, 30}
@@ -156,18 +198,22 @@ HOTVOCAB_MAP=${HOTVOCAB_MAP:-}
 # GENERIC ENV PASSTHROUGH for engine features that are switched by environment rather than by config, e.g. upstream's
 # route-packed MoE schedule (EXL3_MOE_ROUTE_PACKED=1). Space-separated KEY=VALUE pairs. Empty means no extra env.
 #   EXTRA_ENV='EXL3_MOE_ROUTE_PACKED=1' ./launch-flashnext.sh
-# R425: the host-gap overlay is opt-in inside the image; the served config turns it on. Experiments that override EXTRA_ENV must
-# include EXL3_HOST_GAP_REWIND=1 themselves if they want the served config's behaviour (r427 does; the OFF arm of an A/B may not).
+# R425: the host-gap overlay is opt-in inside the image; the daily turns it on. Experiments that override EXTRA_ENV must
+# include EXL3_HOST_GAP_REWIND=1 themselves if they want the daily's behaviour (r427 does; the OFF arm of an A/B may not).
 # R428: the mixer V2 is opt-in inside the image too; experiments that override EXTRA_ENV must re-add all three keys.
 # R442: the prefill pipeline is opt-in inside the image too; experiments that override EXTRA_ENV must re-add all four keys.
 # R460: the MoE coop V2 kernel is opt-in inside the image too; experiments that override EXTRA_ENV must re-add all five keys.
-EXTRA_ENV=${EXTRA_ENV:-EXL3_HOST_GAP_REWIND=1 EXL3_HC_MIX_V2=1 EXL3_HC_MIX_V2_MIN_R=1 EXL3_LS_PREFILL_PIPELINE=1 EXL3_MOE_COOP_V2=1}
+EXTRA_ENV=${EXTRA_ENV:-EXL3_HOST_GAP_REWIND=1 EXL3_HC_MIX_V2=1 EXL3_HC_MIX_V2_MIN_R=1 EXL3_LS_PREFILL_PIPELINE=1 EXL3_MOE_COOP_V2=1 EXL3_SHARED_EXPERT_OVERLAP=1 EXL3_DRAFT_PINNED_STAGING=1 EXL3_BATCH_VERIFY=1 EXL3_MTP_HEAD_N=65536 EXL3_MOE_PREFILL_E3=1}
 EV=()
+[ -n "$AUTOSPLIT_MARGIN_MB" ] && EXTRA_ENV="$EXTRA_ENV EXL3_AUTOSPLIT_MARGIN_MB=$AUTOSPLIT_MARGIN_MB"
 for kv in $EXTRA_ENV; do
   case "$kv" in *=*) EV+=(-e "$kv");; *) log "WARN: ignoring EXTRA_ENV entry without '=': $kv";; esac
 done
-CKPT=/srv/qwen5090/models/qwen3.8-flash-next-exl3-3.05bpw
-MODEL=qwen3.8-flash-next-exl3-3.05bpw
+# R498 (2026-09-18): CKPT_NAME selects another checkpoint directory under /srv/qwen5090/models (the served model id follows it),
+# e.g. CKPT_NAME=qwen3.8-flash-next-exl3-3.05bpw-mtp4 (the 3.05 pack with r0b0tlab's 4-bit MTP head). Default = the served 3.05bpw.
+CKPT_NAME=${CKPT_NAME:-qwen3.8-flash-next-exl3-2.50bpw-r0b0tlab}   # R511 (was qwen3.8-flash-next-exl3-3.05bpw)
+CKPT=/srv/qwen5090/models/$CKPT_NAME
+MODEL=$CKPT_NAME
 TUNEDIR=/srv/qwen5090/.exl3cache           # kernel caches (Triton + coop autotune); survives container replacement
 CFG=/srv/qwen5090/flashnext-config.yml
 SAMP_PRESET=qwen38_thinking
@@ -184,7 +230,7 @@ sudo docker image inspect "$IMG" >/dev/null 2>&1 || { log "ABORT: image $IMG mis
 
 # --- sampler fallbacks ------------------------------------------------------------------------------
 # Quoted heredoc: this file is pure data, so nothing in it may be expanded. Values are the checkpoint's
-# thinking-mode recommendation (temperature 0.6, top_p 0.95, top_k 20) -- the same triple the box's other engine
+# thinking-mode recommendation (temperature 0.6, top_p 0.95, top_k 20) -- the same triple the 27B vLLM daily
 # applies through --override-generation-config. `force: false` on every entry: these apply only to requests
 # that omit the parameter, so a client that samples deliberately is never overridden.
 cat > "$SAMP_DIR/$SAMP_PRESET.yml" <<'YML'
@@ -226,7 +272,8 @@ model:
   gpu_split_auto: false      # explicit rather than autosplit: TabbyAPI #405 applies autosplit_reserve to device 0 only
   cpu_moe_offload_layers: $MOE_OFFLOAD  # zero offload is the point; offloading experts costs decode rate (see docs/CONFIG.md)
   cpu_moe_split_experts: 0   # set explicitly: a stale nonzero elsewhere would silently change the baseline
-  chunk_size: 2048
+  ngram_ram: $NGRAM_RAM_BOOL
+  chunk_size: $CHUNK
   output_chunking: true
   # VISION IS AVAILABLE IN THIS CHECKPOINT and TabbyAPI defaults it OFF. The weight index carries 987
   # vision tensors (model.visual.patch_embed.proj.weight, model.visual.blocks.N.attn.{k,v,o}_proj.{mul1,
@@ -249,11 +296,11 @@ model:
   # TabbyConfigModel.model_validate SILENTLY IGNORES unknown keys, so an editor who follows an earlier version of
   # this comment and puts thinking_token_budget here would get no budget at all and no warning. This file uses
   # reasoning_budget_tokens, which is the field the model actually has. PROVENANCE CORRECTED 2026-09-16:
-  # this cap did NOT come from the box's other engine, which has no server-side reasoning budget at all. The only
+  # this cap did NOT come from the vLLM daily, which has no server-side reasoning budget at all. The only
   # 32768 in that stack is CLIENT-side -- scripts/miniswe/qwen38-local.yaml sets \`max_tokens: 32768\` so a
   # runaway thinking loop releases its slot and the harness recovers from finish_reason=length. That is a
   # different mechanism: it ends the request, where this budget forces the end-of-thinking tag INTO the
-  # stream mid-thought. Keep the cap (it bounds a spiral), but do not read it as the other engine's behaviour.
+  # stream mid-thought. Keep the cap (it bounds a spiral), but do not read it as the daily's behaviour.
   # Not the cause of the 2026-09-16 DSH breakage: that request produced ~17k reasoning tokens and the cap is
   # 32768, so it never fired -- the sampler did it (R338).
   reasoning_budget_tokens: 32768
@@ -277,7 +324,7 @@ draft_model:
   ${DRAFT_POLICY:+draft_num_tokens_by_batch: $DRAFT_POLICY}
   # draft_cache_mode accepts only FP16/Q8/Q6/Q4 -- pair syntax like "8,8" is rejected by the draft schema.
   draft_cache_mode: Q8
-  dynamic_draft: false       # measured loss: 184 vs 191 t/s at c1, 229 vs 258 at c4
+  dynamic_draft: $DYN       # R497 knob (default false). measured loss at confidence 0.4: 184 vs 191 t/s at c1, 229 vs 258 at c4
 memory:
   sysmem_recurrent_cache: 4096
   sysmem_kv_cache: $SYS_KV
@@ -297,10 +344,10 @@ for f in /dev/shm/vllm_offload_*.mmap /dev/shm/psm_*; do
 done
 
 # --- start ------------------------------------------------------------------------------------------
-# The box's other engine (container vllm-27b) and this model CANNOT coexist: it is TP=2 across both cards and Flash-Next
+# The vLLM 27B daily and this model CANNOT coexist: the 27B daily is TP=2 across both cards and Flash-Next
 # needs both cards resident. Whichever is being served owns the box.
 if sudo docker ps --format '{{.Names}}' | grep -qx vllm-27b; then
-  log "stopping the box's other engine (vllm-27b) -- it holds both GPUs and cannot coexist with this model"
+  log "stopping the vLLM 27B daily -- it holds both GPUs and cannot coexist with this model"
   sudo docker rm -f vllm-27b >/dev/null 2>&1
 fi
 sudo docker rm -f "$NAME" >/dev/null 2>&1
