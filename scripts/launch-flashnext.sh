@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# R792 (2026-09-28): TabbyAPI loop-think r5 (docker/overlays/loop-think-r5): image tabbyapi:rebase-dev-r3-loopthink5 =
+# rebase-dev-r3 + r4-to-r5.patch (TabbyAPI /app only: long-period reasoning-loop rungs (6000, 2000) + (12000, 4000) beside
+# r4's (3000, 1000), and finish_reason "length" instead of "tool_calls" when max_tokens cuts an unparsed tool call).
+# Engine, the 39 keys, pool 901,120, split [30, 30] and TUNEDIR unchanged; greedy byte-identical to R785c's reference was a
+# promotion gate (scripts/r792-promote-loopthink5.sh). ROLLBACK: DAILY_IMG=tabbyapi:rebase-dev-r3 (R789's launcher).
 # R789 (2026-09-28): EXTRA_ENV 42 -> 39 keys (EXL3_HOST_GAP_REWIND, EXL3_GR_STATE_REGRID, EXL3_HC_MIX_V3_PDL removed; see the
 # comment above EXTRA_ENV). Same image tabbyapi:rebase-dev-r3, pool 901,120, split [30, 30], TUNEDIR; greedy byte-identical to
 # R785c's reference was the promotion gate. ROLLBACK: add the three keys back to EXTRA_ENV.
@@ -220,7 +225,7 @@ DRAFT=${DRAFT:-3}
 #   R784's promote.env). Gates: bench/results/r784-rebase-dev-r3.md, bench/results/r785-promote-rebase-r3.md.
 #   ROLLBACK: DAILY_IMG=tabbyapi:stack-r3-rows32-tokcount-loopthink3 CACHE=983040 TUNEDIR=/srv/qwen5090/.exl3cache and
 #   EXTRA_ENV without EXL3_GR_MIX_TILED=1 (the R783 launcher: 983,040, 41 keys).
-DAILY_IMG=tabbyapi:rebase-dev-r3
+DAILY_IMG=tabbyapi:rebase-dev-r3-loopthink5
 IMG=${IMG:-$DAILY_IMG}
 # IMG=${IMG:-tabbyapi:qsa-cid-pr337}     # SERVED SINCE 2026-09-16 (user: enable all relevant improvements). TabbyAPI 53da7919 + exllamav3 v1.5.0 (WITHOUT the R338 requeue token-count fix: this Dockerfile installs afresh; restored by tokcount-r1, R747), PLUS the two measured engine improvements below, PLUS upstream PR #337 (layer-split device context), which earned its place by passing a byte-identity gate: greedy output identical (sha256 fingerprint 750e1459e177c47e, 1989 bytes), flat at c1/c4/c8, and the only column that moved was the one its mechanism predicts (c4 on 152k-token prompts, 181.7 -> 207.5, single run). Variants WITHOUT #337: tabbyapi:qsa-cid. Fallback to the improvement-free baseline: IMG=tabbyapi:53da7919-rqcount. Variants: tabbyapi:53da7919-rqcount-cid (draft depth only), tabbyapi:qsa-devel (QSA only) + its APPLY_QSA=0 control.
 # CONCURRENCY-INDEXED DRAFT DEPTH (R340), ON BY DEFAULT since 2026-09-16. The patched engine reads a list of
