@@ -1,4 +1,14 @@
 #!/usr/bin/env bash
+# R808 (2026-09-29): tokenize-offloop r2 (docker/overlays/tokenize-offloop-r2): image tabbyapi:tokenize-offloop-r2 =
+# rebase-dev-r3-loopthink5 + app.patch (TabbyAPI: the prompt is encoded once per request -- check_context_length's ids are
+# reused by generate_gen, keyed by (prompt, add_bos, weakref(tokenizer)) -- and prompts > 12,000 chars are encoded on a
+# one-thread worker off the asyncio loop) + exl3.patch (exllamav3 encode_part_base: encode_batch([t])[0].ids, which releases
+# the GIL, under a per-Tokenizer lock that also covers the encode_special_tokens flag). Knobs TABBY_ENCODE_ONCE,
+# EXL3_TOKENIZE_OFFLOOP (default ON), EXL3_TOKENIZE_OFFLOOP_MIN_CHARS (12000); none set here, so the 39 keys are unchanged.
+# R808 gates (5 ABBA boot pairs, knobs on vs off, results 2026-09-29-r808-tokenize-offloop-r2-1411): peer stall per 30k-token
+# arrival 53.1 -> 2.8 ms; steady-state ms/step +0.01 % [-0.25, +0.27] (no cost; mean gap incl. stalls -0.54 % at R808's
+# synthetic arrival rate); short-prompt TTFT -2.9 ms; greedy byte-identical (on == off 135/135, == R792 12/12). Engine,
+# pool 901,120, split [30, 30], TUNEDIR unchanged. ROLLBACK: DAILY_IMG=tabbyapi:rebase-dev-r3-loopthink5 (R792's launcher).
 # R792 (2026-09-28): TabbyAPI loop-think r5 (docker/overlays/loop-think-r5): image tabbyapi:rebase-dev-r3-loopthink5 =
 # rebase-dev-r3 + r4-to-r5.patch (TabbyAPI /app only: long-period reasoning-loop rungs (6000, 2000) + (12000, 4000) beside
 # r4's (3000, 1000), and finish_reason "length" instead of "tool_calls" when max_tokens cuts an unparsed tool call).
@@ -225,7 +235,7 @@ DRAFT=${DRAFT:-3}
 #   R784's promote.env). Gates: bench/results/r784-rebase-dev-r3.md, bench/results/r785-promote-rebase-r3.md.
 #   ROLLBACK: DAILY_IMG=tabbyapi:stack-r3-rows32-tokcount-loopthink3 CACHE=983040 TUNEDIR=/srv/qwen5090/.exl3cache and
 #   EXTRA_ENV without EXL3_GR_MIX_TILED=1 (the R783 launcher: 983,040, 41 keys).
-DAILY_IMG=tabbyapi:rebase-dev-r3-loopthink5
+DAILY_IMG=tabbyapi:tokenize-offloop-r2
 IMG=${IMG:-$DAILY_IMG}
 # IMG=${IMG:-tabbyapi:qsa-cid-pr337}     # SERVED SINCE 2026-09-16 (user: enable all relevant improvements). TabbyAPI 53da7919 + exllamav3 v1.5.0 (WITHOUT the R338 requeue token-count fix: this Dockerfile installs afresh; restored by tokcount-r1, R747), PLUS the two measured engine improvements below, PLUS upstream PR #337 (layer-split device context), which earned its place by passing a byte-identity gate: greedy output identical (sha256 fingerprint 750e1459e177c47e, 1989 bytes), flat at c1/c4/c8, and the only column that moved was the one its mechanism predicts (c4 on 152k-token prompts, 181.7 -> 207.5, single run). Variants WITHOUT #337: tabbyapi:qsa-cid. Fallback to the improvement-free baseline: IMG=tabbyapi:53da7919-rqcount. Variants: tabbyapi:53da7919-rqcount-cid (draft depth only), tabbyapi:qsa-devel (QSA only) + its APPLY_QSA=0 control.
 # CONCURRENCY-INDEXED DRAFT DEPTH (R340), ON BY DEFAULT since 2026-09-16. The patched engine reads a list of
