@@ -1,4 +1,15 @@
 #!/usr/bin/env bash
+# R818 (2026-09-30): fast-state boot warm-up over the R809 launcher (scripts/launchers/launch-flashnext-r809-merge.sh);
+# one block between the "Warmup." request and the UP line, nothing else changed: image, 41 keys, pool 901,120 and split as
+# R809. Three raw completions of 20, 29 and 11 prompt tokens put the process in the faster decode state it otherwise
+# reaches only at its first 4-stream episode (R815-R820, bench/results/r815-r820-fast-state.md). R818 gate (12 boots ABBA,
+# results 2026-09-30-r818-warmfast-gate, with 2026-09-30b/c-r818-warmfast-gate for ShareGPT at 8 streams): fn_bench c1
+# code ms/step x0.968; ShareGPT output tok/s +2.6 % at 1 stream and +4.8 % at 2, 0.991x at 8 pooled over 5 boots per arm;
+# greedy output identical to R809's reference; ShareGPT 1-stream outputs 400/400 identical with and without the warm-up.
+# The UP line's free VRAM is read after the warm-up: 1,099 / 1,667 MiB against 1,181 / 1,759 without it, within 8 MiB
+# after traffic. Promoted 2026-09-30 11:52 to 11:55 UTC (R818p, results 2026-09-30-r818p-promote-warmfast-1152): fn c1
+# 9.797 ms per step, greedy identical to R809. The serving host's launcher md5 is f3975d68. ROLLBACK: FASTWARM=0, or the
+# R809 launcher.
 # R809 (2026-09-29): prefill-merge r1 + async stash (docker/overlays/prefill-merge-r1): image tabbyapi:merge-tok-r1 =
 # tokenize-offloop-r2 + fix.patch (exllamav3, Python only: cache/prefill_merge.py new; generator/job.py,
 # generator/disk_cache.py, modules/gated_delta_net.py, modules/ple.py). EXL3_PREFILL_MERGE=1 runs the sub-page leftover of a
@@ -677,5 +688,74 @@ fi
 W=$(curl -s -m 300 "http://127.0.0.1:$PORT/v1/completions" -H "Content-Type: application/json" \
   -d "{\"model\":\"$MODEL\",\"prompt\":\"Warmup.\",\"max_tokens\":16,\"temperature\":0}" \
   -o /dev/null -w "%{time_total}" 2>/dev/null || echo "?")
+# ---- R818 FAST-STATE WARM-UP (begin) ----
+# Three raw /v1/completions requests (no chat template, so a template change cannot move the prompt counts; add_bos_token
+# false, a no-op for this tokenizer; temperature 0, max_tokens 8), sent in this order. Each is one prefill forward at offset
+# 0 of N_p - 1 rows: N_p 20 (19 rows), 29 (28 rows) and 11 (10 rows). The texts are synthetic word lists calibrated against
+# the served tokenizer; all three are shorter than one 256-token page, so neither the GPU prefix cache nor the NVMe tier can
+# serve them. Why (bench/results/r815-r820-fast-state.md): until the routed-MoE decode-class path (run_bszN, <= 32 rows)
+# has run at two row counts the process has not seen before, whose shared-expert kernels then launch eagerly on the
+# per-layer side stream, the process decodes about 3 % slower per step at 1 and 2 streams; after that it stays at the
+# faster step for the life of the process, output byte-identical. The persistent state is below the CUDA API (R820); the
+# prefill merge folds away the short forwards that used to produce it, and real traffic produces it at its first
+# 4-stream episode. FASTWARM_PIN = sha256[:16] of "20<TAB><text>\n29<TAB><text>\n11<TAB><text>\n": change a text only
+# with its count and the pin.
+# The check reads the server's prompt counts from the container log (a file, never `docker logs | grep -q`: pipefail):
+# the three non-streamed completions lines with serials above the pre-warm-up maximum, in send order, must each say
+# "none cached" with a count inside its window (N_p 14-26 / 27-33 / 8-13, the recalibration tolerance). It logs
+# `FASTWARM ok (...)` or `FASTWARM FAILED (<why>)`. A failure never blocks serving: the daily then serves in the slower
+# state. FASTWARM=0 skips the block; FASTWARM_WAIT = seconds to wait for the lines (docker's stdout is block-buffered).
+FASTWARM=${FASTWARM-1}
+FASTWARM_WAIT=${FASTWARM_WAIT:-30}
+FASTWARM_TEXT_20='Note 04560: train fire door sand square fire snow ocean wind house cloud.'
+FASTWARM_TEXT_29='Note 12479: number fish metal horse bridge copper castle apple leaf music island square rain chair copper snow seed corner floor village.'
+FASTWARM_TEXT_11='Note 07311: bridge music.'
+FASTWARM_PIN=d424997ca703a08f
+if [ "$FASTWARM" = 1 ]; then
+  fw_why= fw_ok=0 fw_chk="no server line read"
+  fw_pin=$(printf '20\t%s\n29\t%s\n11\t%s\n' "$FASTWARM_TEXT_20" "$FASTWARM_TEXT_29" "$FASTWARM_TEXT_11" | sha256sum | cut -c1-16)
+  [ "$fw_pin" = "$FASTWARM_PIN" ] || fw_why="$fw_why pin $fw_pin != $FASTWARM_PIN (a text changed without recalibration);"
+  sudo docker logs "$NAME" > "$LOG.docker" 2>&1
+  fw_lo=$(grep -aoE '#[0-9]+ (chat/)?completions' "$LOG.docker" | grep -oE '[0-9]+' | sort -n | tail -1)
+  fw_lo=${fw_lo:-0}
+  for fw_n in 20 29 11; do
+    fw_var=FASTWARM_TEXT_$fw_n
+    fw_body=$(python3 -c 'import json, sys; print(json.dumps({"model": sys.argv[1], "prompt": sys.argv[2], "max_tokens": 8, "temperature": 0, "stream": False, "add_bos_token": False}))' "$MODEL" "${!fw_var}")
+    fw_code=$(curl -s -m 60 "http://127.0.0.1:$PORT/v1/completions" -H "Content-Type: application/json" -d "$fw_body" -o /dev/null -w '%{http_code}' 2>/dev/null)
+    [ "${fw_code:-000}" = 200 ] || fw_why="$fw_why N_p $fw_n request HTTP ${fw_code:-000};"
+  done
+  for fw_i in $(seq "$FASTWARM_WAIT"); do
+    sudo docker logs "$NAME" > "$LOG.docker" 2>&1
+    fw_chk=$(python3 - "$LOG.docker" "$fw_lo" <<'PY'
+import re, sys
+path, lo = sys.argv[1], int(sys.argv[2])
+want = [(20, 14, 26), (29, 27, 33), (11, 8, 13)]        # (target N_p, class window lo, hi) in send order
+# TabbyAPI wraps its request lines: continuation lines are indented >= 10 spaces
+text = re.sub(r"\n {10,}", " ", open(path, encoding="utf-8", errors="replace").read())
+got = sorted((int(m.group(1)), int(m.group(2).replace(",", "")), m.group(3).startswith("none cached"))
+             for m in re.finditer(r"#(\d+) completions: [\d,]+ tokens generated at [^\n]*? prompt ([\d,]+) tokens, ([^\n]*?) new in",
+                                  text) if int(m.group(1)) > lo)
+if len(got) < len(want):
+    print(f"{len(got)} of {len(want)} completions lines above serial {lo}"); sys.exit(1)
+if len(got) > len(want):
+    print(f"{len(got)} completions lines above serial {lo}, want {len(want)} (a foreign request?)"); sys.exit(2)
+bad = [f"#{s} N_p {n}{'' if c else ' CACHED'} (want {t}, window {a}-{b})" for (s, n, c), (t, a, b) in zip(got, want)
+       if not (c and a <= n <= b)]
+cal = all(n == t for (_, n, _), (t, _, _) in zip(got, want))
+print("; ".join(bad) if bad else ", ".join(f"N_p {n} #{s}" for s, n, _ in got) + ", none cached" +
+      ("" if cal else " (in-window, not the calibrated 20 / 29 / 11: recalibrate the texts)"))
+sys.exit(1 if bad else 0)
+PY
+)
+    fw_rc=$?
+    [ "$fw_rc" = 0 ] && { fw_ok=1; break; }
+    [ "$fw_rc" = 2 ] && break                              # more lines than requests: waiting cannot fix it
+    sleep 1
+  done
+  [ "$fw_ok" = 1 ] || fw_why="$fw_why server lines: $fw_chk;"
+  if [ -z "$fw_why" ]; then log "FASTWARM ok ($fw_chk; pin $FASTWARM_PIN)"
+  else log "FASTWARM FAILED (${fw_why# }) -- serving continues, possibly WITHOUT the fast decode state (R817: c1 decode ~3 % slower)"; fi
+fi
+# ---- R818 FAST-STATE WARM-UP (end) ----
 log "UP on $PORT | warmup ${W}s | VRAM free MiB $(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | tr '\n' '/')"
 log "OpenAI-compatible base URL: http://$(hostname -I | awk '{print $1}'):$PORT/v1"
