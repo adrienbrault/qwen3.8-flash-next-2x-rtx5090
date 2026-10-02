@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
-# R825p (2026-10-01 15:37 UTC): resumable whole-prompt LS prefill; 46 launcher selectors.
+# R828c (2026-10-02 19:10 UTC): adaptive prompt lookup beside MTP; 47 launcher selectors.
+# Source launcher md5 fb4e9d66; image dfaed2cb; trace on, NVMe off, FASTWARM retained.
+# Records: bench/results/r827-r828-prompt-lookup.md.
+# Rollback: scripts/launchers/launch-flashnext-r825p-wholeprompt.sh.
+# R825p predecessor (2026-10-01 15:37 UTC): resumable whole-prompt LS prefill; 46 launcher selectors.
 # Source launcher md5 262e9c31; image tabbyapi:r825c-hostprepare; trace on, NVMe default off.
 # Records and limits: bench/results/r825-whole-prompt-window.md.
 # Rollback: scripts/launchers/launch-flashnext-r823p-tailckpt.sh.
-R825C_IMAGE_ID=sha256:aa04a1cbe94b60bbd91e3d69d15f5e1b6eb679f14885e599404de218d8a897c9
+R825C_IMAGE_ID=sha256:dfaed2cba56f353a99589549b6ccb971fe137f5e7d11cbeed522f207fb8b8724
 # R823p (2026-10-01): tail recurrent checkpoints captured inside the LS prefill pipeline.
 # Image tabbyapi:r823c-cachetail-inforward; 44 launcher keys, image EXL3_CACHE_TRACE=1;
 # EXL3_RECURRENT_CHECKPOINT_INTERVAL_PP=4096, TAIL_PP=12288 and INFORWARD=1; NVMe default off.
@@ -103,6 +107,7 @@ R825C_IMAGE_ID=sha256:aa04a1cbe94b60bbd91e3d69d15f5e1b6eb679f14885e599404de218d8
 # visible answer. The same request with a sampler runs coherent and calls its tool (see R338). The preset
 # below supplies FALLBACKS only (force: false), so a client that sends its own sampler keeps it.
 set -uo pipefail
+[ "${R828_PREBOOT_ONLY:-0}" != 1 ] || [ -n "${R828_PREFLIGHT_DIR:-}" ] || exit 3
 # systemd-run and other minimal environments do not set HOME; `set -u` then dies on the next line
 # before anything has run (r399, 2026-09-16). Default it rather than requiring every caller to.
 export HOME=${HOME:-$(getent passwd "$(id -un)" | cut -d: -f6)}
@@ -272,7 +277,7 @@ DRAFT=${DRAFT:-3}
 #   R784's promote.env). Gates: bench/results/r784-rebase-dev-r3.md, bench/results/r785-promote-rebase-r3.md.
 #   ROLLBACK: DAILY_IMG=tabbyapi:stack-r3-rows32-tokcount-loopthink3 CACHE=983040 TUNEDIR=/srv/qwen5090/.exl3cache and
 #   EXTRA_ENV without EXL3_GR_MIX_TILED=1 (the R783 launcher: 983,040, 41 keys).
-DAILY_IMG=tabbyapi:r825c-hostprepare
+DAILY_IMG=tabbyapi:r828-prompt-lookup-r3
 IMG=${IMG:-$DAILY_IMG}
 # IMG=${IMG:-tabbyapi:qsa-cid-pr337}     # SERVED SINCE 2026-09-16 (user: enable all relevant improvements). TabbyAPI 53da7919 + exllamav3 v1.5.0 (WITHOUT the R338 requeue token-count fix: this Dockerfile installs afresh; restored by tokcount-r1, R747), PLUS the two measured engine improvements below, PLUS upstream PR #337 (layer-split device context), which earned its place by passing a byte-identity gate: greedy output identical (sha256 fingerprint 750e1459e177c47e, 1989 bytes), flat at c1/c4/c8, and the only column that moved was the one its mechanism predicts (c4 on 152k-token prompts, 181.7 -> 207.5, single run). Variants WITHOUT #337: tabbyapi:qsa-cid. Fallback to the improvement-free baseline: IMG=tabbyapi:53da7919-rqcount. Variants: tabbyapi:53da7919-rqcount-cid (draft depth only), tabbyapi:qsa-devel (QSA only) + its APPLY_QSA=0 control.
 # CONCURRENCY-INDEXED DRAFT DEPTH (R340), ON BY DEFAULT since 2026-09-16. The patched engine reads a list of
@@ -392,7 +397,7 @@ HOTVOCAB_MAP=${HOTVOCAB_MAP:-}
 # stride, which must survive every rebase), EXL3_GR_STATE_REGRID=1 (unreachable with HC_MIX_V2_INT8=1 + MIX_V3 + STATE_IN_UP)
 # and EXL3_HC_MIX_V3_PDL=0 (the literal default). The image bakes none of the three. The R425 note above about re-adding
 # EXL3_HOST_GAP_REWIND=1 is historical since R789.
-EXTRA_ENV=${EXTRA_ENV:-EXL3_HC_MIX_V2=1 EXL3_HC_MIX_V2_MIN_R=1 EXL3_LS_PREFILL_PIPELINE=1 EXL3_MOE_COOP_V2=1 EXL3_SHARED_EXPERT_OVERLAP=1 EXL3_DRAFT_PINNED_STAGING=1 EXL3_BATCH_VERIFY=1 EXL3_MTP_HEAD_N=65536 EXL3_MOE_PREFILL_E3=1 EXL3_HC_MIX_V2_INT8=1 EXL3_MTP_DEVICE_DRAFT=1 EXL3_EMBED_GPU=1 EXL3_EMBED_GPU_PRUNED=1 EXL3_MOE_PREFILL_E3_DET=1 EXL3_GDN_BA_WARP1=1 EXL3_HC_APPLY_WARP1=1 EXL3_GR_STATE_IN_UP=1 EXL3_QSA_RAWK_RING=1 EXL3_GDN_STATE_BF16=1 EXL3_NGRAM_PREFETCH2=1 EXL3_HC_MIX_V3=2 EXL3_HC_MIX_V3_DOTS_B=1:1,4:2,32:4 EXL3_HC_MIX_V3_UP_B=1:1,8:4,32:8 EXL3_MOE_COOP_V3=3 EXL3_HC_MIX_V3_DOTS_J=1:4,32:8 EXL3_HC_MIX_V3_DOTS_PF=1:1,32:0 EXL3_HC_MIX_V3_UP_Q=1:4,8:2,32:4 EXL3_DENSE_V2=1 EXL3_LC_GDN_RR=1 EXL3_LC_QSA_COMBINE_STAGES=1 EXL3_LC_QSA_DIV16=1 EXL3_LC_QSA_FORK=1 EXL3_LC_QSA_SPLIT_STAGES=2 EXL3_MOE_COOP_V3_MAP=2-4:2,17-32:2 EXL3_SHARED_EXPERT_EARLY=1 EXL3_DENSE_ROWS32=1 EXL3_MOE_COOP_ROWS32=1 EXL3_SHARED_EXPERT_ROWS32=1 EXL3_GR_MIX_TILED=1 EXL3_PREFILL_MERGE=1 EXL3_STASH_ASYNC=1 EXL3_RECURRENT_CHECKPOINT_INTERVAL_PP=4096 EXL3_RECURRENT_CHECKPOINT_TAIL_PP=12288 EXL3_RECURRENT_CHECKPOINT_INFORWARD=1 EXL3_PREFILL_WHOLE_PROMPT=1 EXL3_PREFILL_RESUMABLE=1}
+EXTRA_ENV=${EXTRA_ENV:-EXL3_HC_MIX_V2=1 EXL3_HC_MIX_V2_MIN_R=1 EXL3_LS_PREFILL_PIPELINE=1 EXL3_MOE_COOP_V2=1 EXL3_SHARED_EXPERT_OVERLAP=1 EXL3_DRAFT_PINNED_STAGING=1 EXL3_BATCH_VERIFY=1 EXL3_MTP_HEAD_N=65536 EXL3_MOE_PREFILL_E3=1 EXL3_HC_MIX_V2_INT8=1 EXL3_MTP_DEVICE_DRAFT=1 EXL3_EMBED_GPU=1 EXL3_EMBED_GPU_PRUNED=1 EXL3_MOE_PREFILL_E3_DET=1 EXL3_GDN_BA_WARP1=1 EXL3_HC_APPLY_WARP1=1 EXL3_GR_STATE_IN_UP=1 EXL3_QSA_RAWK_RING=1 EXL3_GDN_STATE_BF16=1 EXL3_NGRAM_PREFETCH2=1 EXL3_HC_MIX_V3=2 EXL3_HC_MIX_V3_DOTS_B=1:1,4:2,32:4 EXL3_HC_MIX_V3_UP_B=1:1,8:4,32:8 EXL3_MOE_COOP_V3=3 EXL3_HC_MIX_V3_DOTS_J=1:4,32:8 EXL3_HC_MIX_V3_DOTS_PF=1:1,32:0 EXL3_HC_MIX_V3_UP_Q=1:4,8:2,32:4 EXL3_DENSE_V2=1 EXL3_LC_GDN_RR=1 EXL3_LC_QSA_COMBINE_STAGES=1 EXL3_LC_QSA_DIV16=1 EXL3_LC_QSA_FORK=1 EXL3_LC_QSA_SPLIT_STAGES=2 EXL3_MOE_COOP_V3_MAP=2-4:2,17-32:2 EXL3_SHARED_EXPERT_EARLY=1 EXL3_DENSE_ROWS32=1 EXL3_MOE_COOP_ROWS32=1 EXL3_SHARED_EXPERT_ROWS32=1 EXL3_GR_MIX_TILED=1 EXL3_PREFILL_MERGE=1 EXL3_STASH_ASYNC=1 EXL3_RECURRENT_CHECKPOINT_INTERVAL_PP=4096 EXL3_RECURRENT_CHECKPOINT_TAIL_PP=12288 EXL3_RECURRENT_CHECKPOINT_INFORWARD=1 EXL3_PREFILL_WHOLE_PROMPT=1 EXL3_PREFILL_RESUMABLE=1 EXL3_PROMPT_LOOKUP=1}
 EV=()
 # EXTRA_ENV_ADD APPENDS to the default above instead of replacing it. The warning three lines up has
 # been in this file since R425 and did not stop R614 from running every arm with EXTRA_ENV=EXL3_TP=1,
@@ -431,9 +436,9 @@ MODEL=$CKPT_NAME
 TUNEDIR=${TUNEDIR:-/srv/qwen5090/.exl3cache-rebase-dev-r3}   # kernel caches (Triton + coop autotune); survives container replacement. R785: the port's own (warm from R784); was /srv/qwen5090/.exl3cache.
 # R741: overridable so an experiment image with other kernels (e.g. upstream's half_k autotune keys) warms its own
 # directory and never writes into the daily's; default = the daily's.
-CFG=/srv/qwen5090/flashnext-config.yml
+CFG=${R828_PREFLIGHT_DIR:-/srv/qwen5090}/flashnext-config.yml
 SAMP_PRESET=qwen38_thinking
-SAMP_DIR=/srv/qwen5090/sampler_overrides   # mounted into the container's cwd-relative sampler_overrides/
+SAMP_DIR=${R828_PREFLIGHT_DIR:-/srv/qwen5090}/sampler_overrides   # mounted into the container's cwd-relative sampler_overrides/
 mkdir -p /srv/qwen5090/logs "$TUNEDIR" "$SAMP_DIR"
 
 if [ "${STOP:-0}" = 1 ]; then
@@ -574,6 +579,17 @@ sampling:
   # boot and serves every such request at temperature 1.0 with no truncation (R338).
   override_preset: $SAMP_PRESET
 YML
+
+# R828 no-boot preflight: original image-present and pin guards have run.
+# Parent and candidate config schema hashes are locked by install/landing.
+# Validate generated YAML with that unchanged schema in the existing daily;
+# no docker run/create/start, no live config/sampler writes, no model load.
+if [ "${R828_PREBOOT_ONLY:-0}" = 1 ]; then
+  [ -n "${R828_PREFLIGHT_DIR:-}" ] || exit 3
+  sudo docker exec -i -w /app flashnext python3 -c     'import sys; from common.tabby_config import yaml; from common.config_models import TabbyConfigModel; TabbyConfigModel.model_validate(yaml.load(sys.stdin))' < "$CFG" || exit 3
+  echo 'R828 PREBOOT PASS: image present, pin, generated config validation; no container started'
+  exit 0
+fi
 
 # --- config preflight, BEFORE anything is destroyed -------------------------------------------------
 # Validate the generated file inside the image that will run it, while the old container still serves.
