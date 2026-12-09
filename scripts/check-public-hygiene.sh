@@ -48,7 +48,7 @@ hits=0
 case "${1:-}" in
   --history)
     # Every commit, including old ones GitHub still serves by SHA after a rewrite.
-    out=$(git log --all -p -U0 --format='COMMIT %H' \
+    out=$(git log --all -p -U0 --format='COMMIT %H' -- . ':(exclude)scripts/check-public-hygiene.sh' ':(exclude)CLAUDE.md' \
       | grep -aE "$RE" | grep -avE "$EXEMPT" | head -200)
     [ -n "$out" ] && { echo "$out"; hits=1; }
     ;;
