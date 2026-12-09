@@ -14,7 +14,8 @@ This repository is public on GitHub as `adrienbrault/qwen3.8-flash-next-2x-rtx50
 
 - Treat every commit as public already: GitHub keeps serving a commit by its SHA after a history rewrite. Run `scripts/check-public-hygiene.sh` before every commit and `scripts/check-public-hygiene.sh --tree` before the first push.
 - Stage explicit paths; `git add -A` and `git add .` are forbidden. Another session may have uncommitted work in this checkout: never stage, revert or overwrite it.
-- Commit messages carry no session links or tool attribution lines.
+- Commit messages carry no session links or tool attribution lines. Never push `refs/notes/*`: the git-ai tool writes
+  Claude session ids into notes, which are public like commits.
 - Do **not** mirror any of it into the public `qwen3.8-27b-rtx5090` repo; only the 27B vLLM daily belongs there. The llama.cpp work on this model stays in the private infrastructure repo.
 - Boot logs are never published (the launcher prints the LAN address); raw records that echo a private-looking address from a dataset are stripped of the generated text rather than exempted.
 
